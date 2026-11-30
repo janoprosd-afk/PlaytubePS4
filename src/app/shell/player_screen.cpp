@@ -259,17 +259,18 @@ std::string pictureText(const std::string& fit, int size) {
 class RelatedVideoRow : public ui::Box {
 public:
     RelatedVideoRow(const youtube::Video& video, std::function<void()> chosen)
-        : ui::Box(ui::Axis::Row), chosen_(std::move(chosen)) {
+        : ui::Box(ui::Axis::Column), chosen_(std::move(chosen)) {
         focusable = true;
         drawsOwnFocus = true;
-        width = ui::SizeSpec::fill();
-        gap = ui::theme().spacingM;
+        width = ui::SizeSpec::fixed(300);
+        height = ui::SizeSpec::fixed(252);
+        gap = ui::theme().spacingS;
         padding = ui::Insets::all(ui::theme().spacingM);
         cornerRadius = ui::theme().radius;
 
         auto* image = add<ui::ImageView>();
-        image->width = ui::SizeSpec::fixed(220);
-        image->height = ui::SizeSpec::fixed(124);
+        image->width = ui::SizeSpec::fixed(268);
+        image->height = ui::SizeSpec::fixed(151);
         image->cornerRadius = 6;
         image->clip = true;
         image->background = ui::theme().surface;
@@ -280,7 +281,7 @@ public:
         texts->gap = ui::theme().spacingS;
         auto* title = texts->add<ui::Label>(core::withoutEmoji(video.title), bodyStrong());
         title->width = ui::SizeSpec::fill();
-        title->maxLines = 3;
+        title->maxLines = 2;
         title->color = ui::theme().text;
 
         std::string details = core::withoutEmoji(video.channelName);
@@ -310,6 +311,82 @@ public:
 
 private:
     std::function<void()> chosen_;
+};
+
+// Horizontal scrolling tray for TV-style recommendation cards. It scrolls to keep the focused card visible.
+class RelatedHScroll : public ui::View {
+public:
+    RelatedHScroll() {
+        clip = true;
+        width = ui::SizeSpec::fill();
+        height = ui::SizeSpec::fill();
+    }
+
+    void setContent(std::unique_ptr<ui::View> content) {
+        clearChildren();
+        addChild(std::move(content));
+    }
+
+    ui::View* content() const { return children().empty() ? nullptr : children().front().get(); }
+    ui::Point contentOffset() const override { return {-offset_, 0}; }
+
+    void onDescendantFocused(ui::View* view) override {
+        ui::View* body = content();
+        if (body == nullptr || view == nullptr || !body->isAncestorOf(view)) {
+            return;
+        }
+        float left = 0;
+        for (const ui::View* v = view; v != nullptr && v != body; v = v->parent()) {
+            left += v->frame.x + (v->parent() != nullptr && v->parent() != body
+                                      ? v->parent()->contentOffset().x
+                                      : 0);
+        }
+        const float right = left + view->frame.width;
+        const float viewport = frame.width - padding.horizontal();
+        float target = offset_;
+        if (left < offset_ + ui::theme().spacingL) {
+            target = left - ui::theme().spacingL;
+        } else if (right + ui::theme().spacingL > offset_ + viewport) {
+            target = right + ui::theme().spacingL - viewport;
+        }
+        scrollTo(target);
+    }
+
+    ui::Size measure(ui::Size available, ui::TextMetrics& metrics) override {
+        return available;
+    }
+
+protected:
+    void layout(ui::TextMetrics& metrics) override {
+        ui::View* view = content();
+        if (view == nullptr) {
+            return;
+        }
+        const float innerHeight = std::max(0.0f, frame.height - padding.vertical());
+        const ui::Size size = ui::resolveSize(*view, {1.0e6f, innerHeight}, metrics);
+        contentWidth_ = size.width + view->margin.horizontal();
+        view->place({padding.left + view->margin.left, padding.top + view->margin.top, size.width, innerHeight},
+                    metrics);
+        offset_ = std::clamp(offset_, 0.0f, maxOffset());
+    }
+
+private:
+    float maxOffset() const {
+        return std::max(0.0f, contentWidth_ + padding.horizontal() - frame.width);
+    }
+
+    void scrollTo(float target) {
+        target = std::clamp(target, 0.0f, maxOffset());
+        if (ui::Animator* animator = ui::context().animator) {
+            animator->animate(&offset_, target, ui::theme().scrollMs, ui::Easing::EaseOutCubic, this);
+        } else {
+            offset_ = target;
+        }
+        markDirty();
+    }
+
+    float offset_ = 0;
+    float contentWidth_ = 0;
 };
 
 class RelatedVideosPanel : public ui::Stack {
@@ -345,16 +422,14 @@ public:
         auto* heading = card->add<ui::Label>(ui::tr("player.related"), headingText());
         heading->width = ui::SizeSpec::fill();
 
-        auto* scroll = card->add<ui::VScroll>();
-        scroll->policy = ui::VScroll::Policy::Nearest;
-        scroll->nearestMargin = ui::theme().spacingL;
+        auto* scroll = card->add<RelatedHScroll>();
         scroll->width = ui::SizeSpec::fill();
         scroll->height = ui::SizeSpec::fill();
         scroll->clip = true;
 
-        auto list = std::make_unique<ui::Box>(ui::Axis::Column);
-        list->width = ui::SizeSpec::fill();
-        list->gap = ui::theme().spacingS;
+        auto list = std::make_unique<ui::Box>(ui::Axis::Row);
+        list->height = ui::SizeSpec::fill();
+        list->gap = ui::theme().spacingM;
         list_ = list.get();
         scroll->setContent(std::move(list));
 
