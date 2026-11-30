@@ -502,6 +502,7 @@ private:
         dislikeIcon_ = icon(left, ui::Icon::Dislike, ui::tr("player.dislike"), [this] { rate(false); });
         chatIcon_ = icon(left, ui::Icon::LiveChat, ui::tr("player.live_chat"), [this] { openLiveChat(); });
         commentsIcon_ = icon(left, ui::Icon::Comments, ui::tr("player.comments"), [this] { openComments(); });
+        relatedIcon_ = icon(left, ui::Icon::Queue, "Related videos", [this] { openRelatedVideos(); });
         saveIcon_ = icon(left, ui::Icon::Save, ui::tr("player.save"), [this] { save(); });
         subscribeIcon_ = icon(left, ui::Icon::Bell, ui::tr("channel.subscribe"), [this] { toggleSubscription(); });
         queueIcon_ = icon(left, ui::Icon::Queue, "", [this] { showQueue(); });
@@ -520,6 +521,7 @@ private:
         likeIcon_->visible = signedIn;
         dislikeIcon_->visible = signedIn;
         chatIcon_->visible = streams_.live && !liveChat_.empty();
+        relatedIcon_->visible = !relatedVideos_.empty();
         saveIcon_->visible = signedIn;
         subscribeIcon_->visible = signedIn && channel;
         const std::size_t queued = session_.watchQueue().size();
@@ -912,6 +914,30 @@ private:
         const youtube::Storyboard sheets = *board;
         preview_->setPictures(info, [sheets](int sheet) { return sheets.sheetUrl(sheet); });
         PF_LOG_INFO("player: storyboard of %dx%d pictures", board->width, board->height);
+    }
+
+    // The videos YouTube recommends for the video playing; keep this player underneath so Back returns to it.
+    void openRelatedVideos() {
+        std::vector<youtube::Video> videos;
+        std::vector<std::string> names;
+        for (const youtube::Video& video : relatedVideos_) {
+            if (video.id.empty() || video.playlist || video.isChannel || video.id == videoId_) {
+                continue;
+            }
+            videos.push_back(video);
+            names.push_back(core::withoutEmoji(video.title));
+        }
+        if (videos.empty()) {
+            toast("No related videos available");
+            return;
+        }
+        auto choices = std::make_shared<std::vector<youtube::Video>>(std::move(videos));
+        ui::View* opener = focusedNow();
+        showModal(opener, ui::makeChoiceDialog("Related videos", names, 0, [this, choices](int index) {
+            if (index >= 0 && static_cast<std::size_t>(index) < choices->size()) {
+                openVideo(session_, (*choices)[static_cast<std::size_t>(index)].id);
+            }
+        }));
     }
 
     // the queued videos, in order, with a way to empty the queue
@@ -1362,6 +1388,7 @@ private:
         liveChat_ = next.liveChat;
         channelName_ = core::withoutEmoji(next.owner.name);
         channelAvatar_ = next.owner.avatar;
+        relatedVideos_ = next.related;
         refreshRow();
         if (!nextVideo_) {  // (else the playlist's next video)
             if (const youtube::Video* video =
@@ -1701,6 +1728,7 @@ private:
     std::vector<youtube::Segment> segments_;
     std::vector<bool> skipped_;
     std::optional<youtube::Video> nextVideo_;
+    std::vector<youtube::Video> relatedVideos_;
     std::string nextShownId_;  // the video the "À suivre" card shows
     Queue queue_;                // the playlist played, when there is one
     std::size_t queueNext_ = 0;  // where nextVideo_ is in it (0: not from it)
@@ -1720,6 +1748,7 @@ private:
     ui::IconButton* dislikeIcon_ = nullptr;
     ui::IconButton* chatIcon_ = nullptr;
     ui::IconButton* commentsIcon_ = nullptr;
+    ui::IconButton* relatedIcon_ = nullptr;
     ui::IconButton* saveIcon_ = nullptr;
     ui::IconButton* subscribeIcon_ = nullptr;
     ui::IconButton* queueIcon_ = nullptr;
