@@ -345,13 +345,9 @@ public:
 
         for (std::size_t i = 0; i < videos_.size(); ++i) {
             rows_.push_back(list_->add<RelatedVideoRow>(videos_[i], [this, i] {
-                // Copy before closing: closing the modal destroys this panel.
-                const auto chosen = chosen_;
-                if (ui::Application* app = ui::Application::current()) {
-                    app->closeModal();
-                }
-                if (chosen) {
-                    chosen(static_cast<int>(i));
+                // The caller defers closing the modal until this controller event has returned.
+                if (chosen_) {
+                    chosen_(static_cast<int>(i));
                 }
             }));
         }
@@ -1059,9 +1055,16 @@ private:
         auto choices = std::make_shared<std::vector<youtube::Video>>(std::move(videos));
         ui::View* opener = focusedNow();
         auto panel = std::make_unique<RelatedVideosPanel>(*choices, [this, choices](int index) {
-            if (index >= 0 && static_cast<std::size_t>(index) < choices->size()) {
-                openVideo(session_, (*choices)[static_cast<std::size_t>(index)].id);
+            if (index < 0 || static_cast<std::size_t>(index) >= choices->size()) {
+                return;
             }
+            // Close the modal and push the next player after the current input dispatch has finished.
+            later([this, choices, index] {
+                if (ui::Application* app = ui::Application::current()) {
+                    app->closeModal();
+                }
+                openVideo(session_, (*choices)[static_cast<std::size_t>(index)].id);
+            });
         });
         RelatedVideosPanel* panelView = panel.get();
         showModal(opener, std::move(panel));
