@@ -294,7 +294,7 @@ public:
         metadata->maxLines = 2;
         metadata->color = ui::theme().textSecondary;
 
-        bind(platform::Action::Confirm, ui::tr("ui.open"), [this] {
+        bind(platform::Action::Confirm, ui::tr("player.play"), [this] {
             if (chosen_) {
                 chosen_();
             }
