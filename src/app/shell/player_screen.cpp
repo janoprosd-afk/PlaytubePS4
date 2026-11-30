@@ -316,6 +316,8 @@ public:
     RelatedVideosPanel(std::vector<youtube::Video> videos, std::function<void(int)> chosen)
         : videos_(std::move(videos)), chosen_(std::move(chosen)) {
         name = "related-videos";
+        width = ui::SizeSpec::fill();
+        height = ui::SizeSpec::fill();
         horizontal = ui::CrossAlign::End;
         vertical = ui::CrossAlign::Start;
 
