@@ -533,6 +533,14 @@ public:
 
     ~PlayerSearchPanel() override { *alive_ = false; }
 
+    // A modal does not inherit SearchScreen::setStart(), so explicitly focus the text field
+    // after the panel has been attached. This makes the PS4 keyboard usable immediately.
+    void focusInput() {
+        if (ui::Application* app = ui::Application::current()) {
+            app->focus().focus(field_);
+        }
+    }
+
 private:
     void search(const std::string& typed) {
         const std::string term(core::trimmed(typed));
@@ -1161,7 +1169,11 @@ private:
     void openSearch() {
         ui::View* opener = focusedNow();
         auto panel = std::make_unique<PlayerSearchPanel>(*this, session_);
+        PlayerSearchPanel* panelView = panel.get();
         showModal(opener, std::move(panel));
+        // Focus after showModal attaches the panel; otherwise the first Confirm can go nowhere
+        // and the on-screen keyboard may never open on the console.
+        later([panelView] { panelView->focusInput(); });
     }
 
     void openComments() {
