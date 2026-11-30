@@ -352,7 +352,7 @@ public:
         scrollTo(target);
     }
 
-    ui::Size measure(ui::Size available, ui::TextMetrics& metrics) override {
+    ui::Size measure(ui::Size available, ui::TextMetrics&) override {
         return available;
     }
 
