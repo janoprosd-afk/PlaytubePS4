@@ -314,8 +314,9 @@ private:
 
 class RelatedVideosPanel : public ui::Stack {
 public:
-    RelatedVideosPanel(std::vector<youtube::Video> videos, std::function<void(int)> chosen)
-        : videos_(std::move(videos)), chosen_(std::move(chosen)) {
+    RelatedVideosPanel(std::vector<youtube::Video> videos, std::function<void(int)> chosen,
+                       std::function<void()> closed)
+        : videos_(std::move(videos)), chosen_(std::move(chosen)), closed_(std::move(closed)) {
         name = "related-videos";
         width = ui::SizeSpec::fill();
         height = ui::SizeSpec::fill();
@@ -370,6 +371,9 @@ public:
             if (ui::Application* app = ui::Application::current()) {
                 app->closeModal();
             }
+            if (closed_) {
+                closed_();
+            }
             return true;
         });
     }
@@ -385,6 +389,7 @@ public:
 private:
     std::vector<youtube::Video> videos_;
     std::function<void(int)> chosen_;
+    std::function<void()> closed_;
     ui::Box* list_ = nullptr;
     std::vector<RelatedVideoRow*> rows_;
 };
@@ -461,6 +466,7 @@ public:
                     : fit == "stretch" ? platform::VideoFit::Stretch
                                        : platform::VideoFit::Fit;
         layer.scale = session_.settings().pictureSize / 100.0;
+        layer.compactTop = relatedPanelOpen_;
         return layer;
     }
 
@@ -1066,6 +1072,7 @@ private:
         }
         auto choices = std::make_shared<std::vector<youtube::Video>>(std::move(videos));
         ui::View* opener = focusedNow();
+        relatedPanelOpen_ = true;
         auto panel = std::make_unique<RelatedVideosPanel>(*choices, [this, choices](int index) {
             if (index < 0 || static_cast<std::size_t>(index) >= choices->size()) {
                 return;
@@ -1075,9 +1082,10 @@ private:
                 if (ui::Application* app = ui::Application::current()) {
                     app->closeModal();
                 }
+                relatedPanelOpen_ = false;
                 openVideo(session_, (*choices)[static_cast<std::size_t>(index)].id);
             });
-        });
+        }, [this] { relatedPanelOpen_ = false; });
         RelatedVideosPanel* panelView = panel.get();
         showModal(opener, std::move(panel));
         panelView->focusFirst();
@@ -1881,6 +1889,7 @@ private:
     std::vector<bool> skipped_;
     std::optional<youtube::Video> nextVideo_;
     std::vector<youtube::Video> relatedVideos_;
+    bool relatedPanelOpen_ = false;
     std::string nextShownId_;  // the video the "À suivre" card shows
     Queue queue_;                // the playlist played, when there is one
     std::size_t queueNext_ = 0;  // where nextVideo_ is in it (0: not from it)
