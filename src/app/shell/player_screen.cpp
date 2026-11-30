@@ -850,7 +850,7 @@ private:
         likeIcon_ = icon(left, ui::Icon::Like, ui::tr("player.like"), [this] { rate(true); });
         dislikeIcon_ = icon(left, ui::Icon::Dislike, ui::tr("player.dislike"), [this] { rate(false); });
         chatIcon_ = icon(left, ui::Icon::LiveChat, ui::tr("player.live_chat"), [this] { openLiveChat(); });
-        searchButton_ = left->add<ui::Button>(ui::tr("shell.search.title"), [this] { later([this] { openSearch(); }); });
+        left->add<ui::Button>(ui::tr("shell.search.title"), [this] { later([this] { openSearch(); }); });
         commentsIcon_ = icon(left, ui::Icon::Comments, ui::tr("player.comments"), [this] { openComments(); });
         saveIcon_ = icon(left, ui::Icon::Save, ui::tr("player.save"), [this] { save(); });
         subscribeIcon_ = icon(left, ui::Icon::Bell, ui::tr("channel.subscribe"), [this] { toggleSubscription(); });
@@ -2121,7 +2121,6 @@ private:
     ui::IconButton* likeIcon_ = nullptr;
     ui::IconButton* dislikeIcon_ = nullptr;
     ui::IconButton* chatIcon_ = nullptr;
-    ui::Button* searchButton_ = nullptr;
     ui::IconButton* commentsIcon_ = nullptr;
     ui::IconButton* saveIcon_ = nullptr;
     ui::IconButton* subscribeIcon_ = nullptr;
