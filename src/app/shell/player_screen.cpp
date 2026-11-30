@@ -405,13 +405,13 @@ public:
 
         auto* card = add<ui::Box>(ui::Axis::Column);
         card->width = ui::SizeSpec::fill();
-        card->height = ui::SizeSpec::fixed(410);
+        card->height = ui::SizeSpec::fixed(620);
         card->background = ui::theme().surfaceRaised;
         card->padding = ui::Insets::all(ui::theme().spacingXl);
         card->padding.bottom = ui::theme().spacingL;
-        card->gap = ui::theme().spacingL;
+        card->gap = ui::theme().spacingM;
 
-        // The full-width recommendations tray rises from the bottom, like YouTube on TV.
+        // Two TV-style shelves: move left/right within a row and up/down between rows.
         card->shiftY = 64;
         card->opacity = 0;
         if (ui::context().animator != nullptr) {
@@ -425,24 +425,27 @@ public:
         auto* heading = card->add<ui::Label>(ui::tr("player.related"), headingText());
         heading->width = ui::SizeSpec::fill();
 
-        auto* scroll = card->add<RelatedHScroll>();
-        scroll->width = ui::SizeSpec::fill();
-        scroll->height = ui::SizeSpec::fill();
-        scroll->clip = true;
+        const std::size_t shelfCount = videos_.size() > 1 ? 2 : 1;
+        for (std::size_t shelf = 0; shelf < shelfCount; ++shelf) {
+            auto* scroll = card->add<RelatedHScroll>();
+            scroll->width = ui::SizeSpec::fill();
+            scroll->height = ui::SizeSpec::fixed(252);
+            scroll->clip = true;
 
-        auto list = std::make_unique<ui::Box>(ui::Axis::Row);
-        list->height = ui::SizeSpec::fill();
-        list->gap = ui::theme().spacingM;
-        list_ = list.get();
-        scroll->setContent(std::move(list));
+            auto list = std::make_unique<ui::Box>(ui::Axis::Row);
+            list->height = ui::SizeSpec::fill();
+            list->gap = ui::theme().spacingM;
+            ui::Box* shelfList = list.get();
+            scroll->setContent(std::move(list));
 
-        for (std::size_t i = 0; i < videos_.size(); ++i) {
-            rows_.push_back(list_->add<RelatedVideoRow>(videos_[i], [this, i] {
-                // The caller defers closing the modal until this controller event has returned.
-                if (chosen_) {
-                    chosen_(static_cast<int>(i));
-                }
-            }));
+            for (std::size_t i = shelf; i < videos_.size(); i += shelfCount) {
+                rows_.push_back(shelfList->add<RelatedVideoRow>(videos_[i], [this, i] {
+                    // The caller defers closing the modal until this controller event has returned.
+                    if (chosen_) {
+                        chosen_(static_cast<int>(i));
+                    }
+                }));
+            }
         }
 
         bind(platform::Action::Back, ui::tr("ui.back"), [this] {
@@ -468,7 +471,6 @@ private:
     std::vector<youtube::Video> videos_;
     std::function<void(int)> chosen_;
     std::function<void()> closed_;
-    ui::Box* list_ = nullptr;
     std::vector<RelatedVideoRow*> rows_;
 };
 
