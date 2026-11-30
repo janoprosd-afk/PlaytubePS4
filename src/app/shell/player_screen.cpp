@@ -29,6 +29,8 @@
 #include "player/engine.hpp"
 #include "player/seek.hpp"
 #include "ui/context.hpp"
+#include "ui/box.hpp"
+#include "ui/scroll.hpp"
 #include "ui/draw.hpp"
 #include "ui/i18n.hpp"
 #include "ui/icon_button.hpp"
@@ -251,6 +253,131 @@ std::string pictureText(const std::string& fit, int size) {
     }
     return name;
 }
+
+// A controller-friendly list of related videos: each row has a thumbnail, title and metadata.
+class RelatedVideoRow : public ui::Box {
+public:
+    RelatedVideoRow(const youtube::Video& video, std::function<void()> chosen)
+        : ui::Box(ui::Axis::Row), chosen_(std::move(chosen)) {
+        focusable = true;
+        drawsOwnFocus = true;
+        width = ui::SizeSpec::fill();
+        gap = ui::theme().spacingM;
+        padding = ui::Insets::all(ui::theme().spacingM);
+        cornerRadius = ui::theme().radius;
+
+        auto* image = add<ui::ImageView>();
+        image->width = ui::SizeSpec::fixed(220);
+        image->height = ui::SizeSpec::fixed(124);
+        image->cornerRadius = 6;
+        image->clip = true;
+        image->background = ui::theme().surface;
+        image->setUrl(video.thumbnail);
+
+        auto* texts = add<ui::Box>(ui::Axis::Column);
+        texts->width = ui::SizeSpec::fill();
+        texts->gap = ui::theme().spacingS;
+        auto* title = texts->add<ui::Label>(core::withoutEmoji(video.title), bodyStrong());
+        title->width = ui::SizeSpec::fill();
+        title->maxLines = 3;
+        title->color = ui::theme().text;
+
+        std::string details = core::withoutEmoji(video.channelName);
+        if (!video.viewsText.empty()) {
+            details += (details.empty() ? "" : " · ") + video.viewsText;
+        }
+        if (!video.durationText.empty()) {
+            details += (details.empty() ? "" : " · ") + video.durationText;
+        }
+        auto* metadata = texts->add<ui::Label>(details, bodyText());
+        metadata->width = ui::SizeSpec::fill();
+        metadata->maxLines = 2;
+        metadata->color = ui::theme().textSecondary;
+
+        bind(platform::Action::Confirm, ui::tr("ui.open"), [this] {
+            if (chosen_) {
+                chosen_();
+            }
+            return true;
+        });
+    }
+
+    void onFocusChanged(bool focused) override {
+        background = focused ? ui::withAlpha(ui::theme().accent, 0x40) : ui::Color{0, 0, 0, 0};
+        markDirty();
+    }
+
+private:
+    std::function<void()> chosen_;
+};
+
+class RelatedVideosPanel : public ui::Stack {
+public:
+    RelatedVideosPanel(std::vector<youtube::Video> videos, std::function<void(int)> chosen)
+        : videos_(std::move(videos)), chosen_(std::move(chosen)) {
+        name = "related-videos";
+        horizontal = ui::CrossAlign::End;
+        vertical = ui::CrossAlign::Start;
+
+        auto* card = add<ui::Box>(ui::Axis::Column);
+        card->width = ui::SizeSpec::fixed(760);
+        card->height = ui::SizeSpec::fill();
+        card->background = ui::theme().surfaceRaised;
+        card->padding = ui::Insets::all(ui::theme().spacingXl);
+        card->padding.bottom = 120;
+        card->gap = ui::theme().spacingL;
+
+        auto* heading = card->add<ui::Label>(ui::tr("player.related"), headingText());
+        heading->width = ui::SizeSpec::fill();
+
+        auto* scroll = card->add<ui::VScroll>();
+        scroll->policy = ui::VScroll::Policy::Nearest;
+        scroll->nearestMargin = ui::theme().spacingL;
+        scroll->width = ui::SizeSpec::fill();
+        scroll->height = ui::SizeSpec::fill();
+        scroll->clip = true;
+
+        auto list = std::make_unique<ui::Box>(ui::Axis::Column);
+        list->width = ui::SizeSpec::fill();
+        list->gap = ui::theme().spacingS;
+        list_ = list.get();
+        scroll->setContent(std::move(list));
+
+        for (std::size_t i = 0; i < videos_.size(); ++i) {
+            rows_.push_back(list_->add<RelatedVideoRow>(videos_[i], [this, i] {
+                // Copy before closing: closing the modal destroys this panel.
+                const auto chosen = chosen_;
+                if (ui::Application* app = ui::Application::current()) {
+                    app->closeModal();
+                }
+                if (chosen) {
+                    chosen(static_cast<int>(i));
+                }
+            }));
+        }
+
+        bind(platform::Action::Back, ui::tr("ui.back"), [] {
+            if (ui::Application* app = ui::Application::current()) {
+                app->closeModal();
+            }
+            return true;
+        });
+    }
+
+    void focusFirst() {
+        if (!rows_.empty()) {
+            if (ui::Application* app = ui::Application::current()) {
+                app->focus().focus(rows_.front());
+            }
+        }
+    }
+
+private:
+    std::vector<youtube::Video> videos_;
+    std::function<void(int)> chosen_;
+    ui::Box* list_ = nullptr;
+    std::vector<RelatedVideoRow*> rows_;
+};
 
 class PlayerScreen : public ShellScreen, public ui::VideoSource {
 public:
@@ -919,13 +1046,11 @@ private:
     // The videos YouTube recommends for the video playing; keep this player underneath so Back returns to it.
     void openRelatedVideos() {
         std::vector<youtube::Video> videos;
-        std::vector<std::string> names;
         for (const youtube::Video& video : relatedVideos_) {
             if (video.id.empty() || video.playlist || video.isChannel || video.id == videoId_) {
                 continue;
             }
             videos.push_back(video);
-            names.push_back(core::withoutEmoji(video.title));
         }
         if (videos.empty()) {
             toast(ui::tr("player.related.empty"));
@@ -933,11 +1058,14 @@ private:
         }
         auto choices = std::make_shared<std::vector<youtube::Video>>(std::move(videos));
         ui::View* opener = focusedNow();
-        showModal(opener, ui::makeChoiceDialog(ui::tr("player.related"), names, 0, [this, choices](int index) {
+        auto panel = std::make_unique<RelatedVideosPanel>(*choices, [this, choices](int index) {
             if (index >= 0 && static_cast<std::size_t>(index) < choices->size()) {
                 openVideo(session_, (*choices)[static_cast<std::size_t>(index)].id);
             }
-        }));
+        });
+        RelatedVideosPanel* panelView = panel.get();
+        showModal(opener, std::move(panel));
+        panelView->focusFirst();
     }
 
     // the queued videos, in order, with a way to empty the queue
