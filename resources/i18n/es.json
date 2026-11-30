@@ -117,6 +117,8 @@
   "player.like": "Me gusta",
   "player.dislike": "No me gusta",
   "player.comments": "Comentarios",
+  "player.related": "Vídeos relacionados",
+  "player.related.empty": "No hay vídeos relacionados disponibles",
   "player.live_chat": "Chat en directo",
   "player.live_chat_off": "El chat está desactivado en esta emisión.",
   "player.live_chat_failed": "El chat no ha respondido. Reintentando…",
