@@ -117,6 +117,8 @@
   "player.like": "Like",
   "player.dislike": "Dislike",
   "player.comments": "Comments",
+  "player.related": "Related videos",
+  "player.related.empty": "No related videos available",
   "player.live_chat": "Live chat",
   "player.live_chat_off": "The chat is off for this stream.",
   "player.live_chat_failed": "The chat did not answer. Trying again…",
