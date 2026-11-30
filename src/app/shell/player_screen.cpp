@@ -319,19 +319,19 @@ public:
         name = "related-videos";
         width = ui::SizeSpec::fill();
         height = ui::SizeSpec::fill();
-        horizontal = ui::CrossAlign::End;
-        vertical = ui::CrossAlign::Start;
+        horizontal = ui::CrossAlign::Center;
+        vertical = ui::CrossAlign::End;
 
         auto* card = add<ui::Box>(ui::Axis::Column);
-        card->width = ui::SizeSpec::fixed(760);
-        card->height = ui::SizeSpec::fill();
+        card->width = ui::SizeSpec::fill();
+        card->height = ui::SizeSpec::fixed(410);
         card->background = ui::theme().surfaceRaised;
         card->padding = ui::Insets::all(ui::theme().spacingXl);
-        card->padding.bottom = 120;
+        card->padding.bottom = ui::theme().spacingL;
         card->gap = ui::theme().spacingL;
 
-        // Let the recommendations slide down into view, like a TV app overlay.
-        card->shiftY = -64;
+        // The full-width recommendations tray rises from the bottom, like YouTube on TV.
+        card->shiftY = 64;
         card->opacity = 0;
         if (ui::context().animator != nullptr) {
             ui::context().animator->animate(&card->shiftY, 0, 260, ui::Easing::Smooth, card);
