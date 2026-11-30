@@ -21,9 +21,11 @@
 #include "youtube/storyboard.hpp"
 #include "app/shell/chat_panel.hpp"
 #include "app/shell/comments_panel.hpp"
+#include "app/shell/video_pages.hpp"
 #include "app/shell/screen.hpp"
 #include "app/shell/screens.hpp"
 #include "core/log.hpp"
+#include "core/strings.hpp"
 #include "core/utf.hpp"
 #include "platform/platform.hpp"
 #include "player/engine.hpp"
@@ -42,6 +44,7 @@
 #include "ui/video_source.hpp"
 #include "ui/widgets.hpp"
 #include "youtube/playback.hpp"
+#include "youtube/search_filters.hpp"
 
 namespace playtube::app {
 
@@ -469,6 +472,134 @@ private:
     std::vector<RelatedVideoRow*> rows_;
 };
 
+// Search from the player without replacing the active video: the results live in a side panel.
+class PlayerSearchPanel : public ui::Box {
+public:
+    PlayerSearchPanel(ShellScreen& screen, AppSession& session)
+        : ui::Box(ui::Axis::Row), screen_(screen), session_(session) {
+        name = "player-search";
+        horizontal = ui::CrossAlign::End;
+        vertical = ui::CrossAlign::Start;
+        card_ = add<ui::Box>(ui::Axis::Column);
+        card_->width = ui::SizeSpec::fixed(kPanelWidth);
+        card_->height = ui::SizeSpec::fill();
+        card_->background = ui::theme().surfaceRaised;
+        card_->padding = ui::Insets::all(ui::theme().spacingXl);
+        card_->padding.bottom = 120;
+        card_->gap = ui::theme().spacingL;
+        card_->focusable = true;
+        card_->drawsOwnFocus = true;
+
+        auto* heading = card_->add<ui::Label>(ui::tr("shell.search.title"), headingText());
+        heading->width = ui::SizeSpec::fill();
+
+        auto* inputRow = card_->add<ui::Box>(ui::Axis::Row);
+        inputRow->width = ui::SizeSpec::fill();
+        inputRow->gap = ui::theme().spacingM;
+        inputRow->crossAlign = ui::CrossAlign::Center;
+        platform::TextInputRequest request;
+        request.title = ui::tr("shell.search.title");
+        request.maxLength = 200;
+        request.autoCapitalize = false;
+        field_ = inputRow->add<ui::TextField>(ui::tr("shell.search.field"), request,
+                                              [this](const std::string& term) { search(term); });
+        field_->width = ui::SizeSpec::fill();
+        inputRow->add<ui::Button>(ui::tr("shell.search.title"), [this] { search(field_->value()); });
+
+        status_ = card_->add<ui::Label>("", bodyText());
+        status_->width = ui::SizeSpec::fill();
+        status_->color = ui::theme().textSecondary;
+        resultsScroll_ = card_->add<ui::VScroll>();
+        resultsScroll_->policy = ui::VScroll::Policy::Nearest;
+        resultsScroll_->nearestMargin = ui::theme().spacingL;
+        resultsScroll_->width = ui::SizeSpec::fill();
+        resultsScroll_->height = ui::SizeSpec::fill();
+        resultsScroll_->clip = true;
+        auto results = std::make_unique<ui::Box>(ui::Axis::Column);
+        results->width = ui::SizeSpec::fill();
+        results->gap = ui::theme().spacingS;
+        results_ = results.get();
+        resultsScroll_->setContent(std::move(results));
+
+        bind(platform::Action::Back, ui::tr("ui.back"), [] {
+            if (ui::Application* app = ui::Application::current()) {
+                app->closeModal();
+            }
+            return true;
+        });
+    }
+
+    ~PlayerSearchPanel() override { *alive_ = false; }
+
+private:
+    void search(const std::string& typed) {
+        const std::string term(core::trimmed(typed));
+        if (term.empty()) {
+            status_->setText(ui::tr("shell.search.field"));
+            status_->visible = true;
+            return;
+        }
+        ++generation_;
+        results_->clearChildren();
+        status_->setText(ui::tr("ui.loading"));
+        status_->visible = true;
+        AppSession* shared = &session_;
+        const core::CancelToken cancel = screen_.cancelToken();
+        const unsigned generation = generation_;
+        std::weak_ptr<bool> alive = alive_;
+        screen_.run<core::Result<youtube::VideoPage>>(
+            [shared, term, cancel] {
+                return shared->youtube().search(term, cancel, youtube::searchParams(youtube::SearchFilters{}));
+            },
+            [this, alive, generation, term](core::Result<youtube::VideoPage> page) {
+                const auto flag = alive.lock();
+                if (!flag || !*flag || generation != generation_) {
+                    return;
+                }
+                if (!page.ok()) {
+                    status_->setText(errorText(page.error()));
+                    status_->visible = true;
+                    return;
+                }
+                if (page.value().items.empty()) {
+                    status_->setText(ui::tr("shell.search.none", {term}));
+                    status_->visible = true;
+                    return;
+                }
+                status_->setText("");
+                status_->visible = false;
+                const auto action = playAction(session_);
+                for (const youtube::Video& video : page.value().items) {
+                    if (video.id.empty()) {
+                        continue;
+                    }
+                    results_->add<ui::Button>(core::withoutEmoji(video.title), [action, video] {
+                        if (ui::Application* app = ui::Application::current()) {
+                            app->closeModal();
+                        }
+                        action(video);
+                    });
+                }
+                if (results_->children().empty()) {
+                    status_->setText(ui::tr("shell.search.none", {term}));
+                    status_->visible = true;
+                }
+                markDirty();
+            });
+    }
+
+    static constexpr float kPanelWidth = 900;
+    ShellScreen& screen_;
+    AppSession& session_;
+    ui::Box* card_ = nullptr;
+    ui::TextField* field_ = nullptr;
+    ui::Label* status_ = nullptr;
+    ui::VScroll* resultsScroll_ = nullptr;
+    ui::Box* results_ = nullptr;
+    unsigned generation_ = 0;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+};
+
 class PlayerScreen : public ShellScreen, public ui::VideoSource {
 public:
     PlayerScreen(AppSession& session, std::string videoId, Queue queue, std::size_t index, bool shorts)
@@ -719,6 +850,7 @@ private:
         likeIcon_ = icon(left, ui::Icon::Like, ui::tr("player.like"), [this] { rate(true); });
         dislikeIcon_ = icon(left, ui::Icon::Dislike, ui::tr("player.dislike"), [this] { rate(false); });
         chatIcon_ = icon(left, ui::Icon::LiveChat, ui::tr("player.live_chat"), [this] { openLiveChat(); });
+        searchButton_ = left->add<ui::Button>(ui::tr("shell.search.title"), [this] { later([this] { openSearch(); }); });
         commentsIcon_ = icon(left, ui::Icon::Comments, ui::tr("player.comments"), [this] { openComments(); });
         saveIcon_ = icon(left, ui::Icon::Save, ui::tr("player.save"), [this] { save(); });
         subscribeIcon_ = icon(left, ui::Icon::Bell, ui::tr("channel.subscribe"), [this] { toggleSubscription(); });
@@ -1024,6 +1156,12 @@ private:
     }
 
     // the comments panel on the right; the video keeps playing under it
+    void openSearch() {
+        ui::View* opener = focusedNow();
+        auto panel = std::make_unique<PlayerSearchPanel>(*this, session_);
+        showModal(opener, std::move(panel));
+    }
+
     void openComments() {
         ui::Application* app = ui::Application::current();
         if (app == nullptr) {
@@ -1983,6 +2121,7 @@ private:
     ui::IconButton* likeIcon_ = nullptr;
     ui::IconButton* dislikeIcon_ = nullptr;
     ui::IconButton* chatIcon_ = nullptr;
+    ui::Button* searchButton_ = nullptr;
     ui::IconButton* commentsIcon_ = nullptr;
     ui::IconButton* saveIcon_ = nullptr;
     ui::IconButton* subscribeIcon_ = nullptr;
