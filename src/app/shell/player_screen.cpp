@@ -29,6 +29,7 @@
 #include "player/engine.hpp"
 #include "player/seek.hpp"
 #include "ui/context.hpp"
+#include "ui/animation.hpp"
 #include "ui/box.hpp"
 #include "ui/scroll.hpp"
 #include "ui/draw.hpp"
@@ -328,6 +329,17 @@ public:
         card->padding = ui::Insets::all(ui::theme().spacingXl);
         card->padding.bottom = 120;
         card->gap = ui::theme().spacingL;
+
+        // Let the recommendations slide down into view, like a TV app overlay.
+        card->shiftY = -64;
+        card->opacity = 0;
+        if (ui::context().animator != nullptr) {
+            ui::context().animator->animate(&card->shiftY, 0, 260, ui::Easing::Smooth, card);
+            ui::context().animator->animate(&card->opacity, 1, 220, ui::Easing::EaseOutCubic, card);
+        } else {
+            card->shiftY = 0;
+            card->opacity = 1;
+        }
 
         auto* heading = card->add<ui::Label>(ui::tr("player.related"), headingText());
         heading->width = ui::SizeSpec::fill();
