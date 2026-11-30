@@ -473,11 +473,13 @@ private:
 };
 
 // Search from the player without replacing the active video: the results live in a side panel.
-class PlayerSearchPanel : public ui::Box {
+class PlayerSearchPanel : public ui::Stack {
 public:
     PlayerSearchPanel(ShellScreen& screen, AppSession& session)
-        : ui::Box(ui::Axis::Row), screen_(screen), session_(session) {
+        : screen_(screen), session_(session) {
         name = "player-search";
+        width = ui::SizeSpec::fill();
+        height = ui::SizeSpec::fill();
         horizontal = ui::CrossAlign::End;
         vertical = ui::CrossAlign::Start;
         card_ = add<ui::Box>(ui::Axis::Column);
