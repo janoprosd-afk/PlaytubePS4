@@ -15,8 +15,7 @@ Box letterbox(int videoWidth, int videoHeight, int screenWidth, int screenHeight
     box.width = static_cast<float>(videoWidth * scale);
     box.height = static_cast<float>(videoHeight * scale);
     box.x = (static_cast<float>(screenWidth) - box.width) / 2;
-    box.y = compactTop ? (static_cast<float>(screenHeight) * 0.60f - box.height) / 2.0f
-                       : (static_cast<float>(screenHeight) - box.height) / 2;
+    box.y = (static_cast<float>(screenHeight) - box.height) / 2;
     return box;
 }
 
@@ -41,7 +40,8 @@ Box videoBox(int videoWidth, int videoHeight, int screenWidth, int screenHeight,
     box.width = static_cast<float>(width);
     box.height = static_cast<float>(height);
     box.x = (static_cast<float>(screenWidth) - box.width) / 2;
-    box.y = (static_cast<float>(screenHeight) - box.height) / 2;
+    box.y = compactTop ? (static_cast<float>(screenHeight) * 0.60f - box.height) / 2.0f
+                       : (static_cast<float>(screenHeight) - box.height) / 2;
     return box;
 }
 
