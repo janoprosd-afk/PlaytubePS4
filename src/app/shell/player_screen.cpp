@@ -21,14 +21,19 @@
 #include "youtube/storyboard.hpp"
 #include "app/shell/chat_panel.hpp"
 #include "app/shell/comments_panel.hpp"
+#include "app/shell/video_pages.hpp"
 #include "app/shell/screen.hpp"
 #include "app/shell/screens.hpp"
 #include "core/log.hpp"
+#include "core/strings.hpp"
 #include "core/utf.hpp"
 #include "platform/platform.hpp"
 #include "player/engine.hpp"
 #include "player/seek.hpp"
 #include "ui/context.hpp"
+#include "ui/animation.hpp"
+#include "ui/box.hpp"
+#include "ui/scroll.hpp"
 #include "ui/draw.hpp"
 #include "ui/i18n.hpp"
 #include "ui/icon_button.hpp"
@@ -39,6 +44,7 @@
 #include "ui/video_source.hpp"
 #include "ui/widgets.hpp"
 #include "youtube/playback.hpp"
+#include "youtube/search_filters.hpp"
 
 namespace playtube::app {
 
@@ -252,6 +258,360 @@ std::string pictureText(const std::string& fit, int size) {
     return name;
 }
 
+// A controller-friendly list of related videos: each row has a thumbnail, title and metadata.
+class RelatedVideoRow : public ui::Box {
+public:
+    RelatedVideoRow(const youtube::Video& video, std::function<void()> chosen)
+        : ui::Box(ui::Axis::Column), chosen_(std::move(chosen)) {
+        focusable = true;
+        drawsOwnFocus = true;
+        width = ui::SizeSpec::fixed(300);
+        height = ui::SizeSpec::fixed(252);
+        gap = ui::theme().spacingS;
+        padding = ui::Insets::all(ui::theme().spacingM);
+        cornerRadius = ui::theme().radius;
+
+        auto* image = add<ui::ImageView>();
+        image->width = ui::SizeSpec::fixed(268);
+        image->height = ui::SizeSpec::fixed(151);
+        image->cornerRadius = 6;
+        image->clip = true;
+        image->background = ui::theme().surface;
+        image->setUrl(video.thumbnail);
+
+        auto* texts = add<ui::Box>(ui::Axis::Column);
+        texts->width = ui::SizeSpec::fill();
+        texts->gap = ui::theme().spacingS;
+        auto* title = texts->add<ui::Label>(core::withoutEmoji(video.title), bodyStrong());
+        title->width = ui::SizeSpec::fill();
+        title->maxLines = 2;
+        title->color = ui::theme().text;
+
+        std::string details = core::withoutEmoji(video.channelName);
+        if (!video.viewsText.empty()) {
+            details += (details.empty() ? "" : " · ") + video.viewsText;
+        }
+        if (!video.durationText.empty()) {
+            details += (details.empty() ? "" : " · ") + video.durationText;
+        }
+        auto* metadata = texts->add<ui::Label>(details, bodyText());
+        metadata->width = ui::SizeSpec::fill();
+        metadata->maxLines = 2;
+        metadata->color = ui::theme().textSecondary;
+
+        bind(platform::Action::Confirm, ui::tr("player.play"), [this] {
+            if (chosen_) {
+                chosen_();
+            }
+            return true;
+        });
+    }
+
+    void onFocusChanged(bool focused) override {
+        background = focused ? ui::withAlpha(ui::theme().accent, 0x40) : ui::Color{0, 0, 0, 0};
+        markDirty();
+    }
+
+private:
+    std::function<void()> chosen_;
+};
+
+// Horizontal scrolling tray for TV-style recommendation cards. It scrolls to keep the focused card visible.
+class RelatedHScroll : public ui::View {
+public:
+    RelatedHScroll() {
+        clip = true;
+        width = ui::SizeSpec::fill();
+        height = ui::SizeSpec::fill();
+    }
+
+    void setContent(std::unique_ptr<ui::View> content) {
+        clearChildren();
+        addChild(std::move(content));
+    }
+
+    ui::View* content() const { return children().empty() ? nullptr : children().front().get(); }
+    ui::Point contentOffset() const override { return {-offset_, 0}; }
+
+    void onDescendantFocused(ui::View* view) override {
+        ui::View* body = content();
+        if (body == nullptr || view == nullptr || !body->isAncestorOf(view)) {
+            return;
+        }
+        float left = 0;
+        for (const ui::View* v = view; v != nullptr && v != body; v = v->parent()) {
+            left += v->frame.x + (v->parent() != nullptr && v->parent() != body
+                                      ? v->parent()->contentOffset().x
+                                      : 0);
+        }
+        const float right = left + view->frame.width;
+        const float viewport = frame.width - padding.horizontal();
+        float target = offset_;
+        if (left < offset_ + ui::theme().spacingL) {
+            target = left - ui::theme().spacingL;
+        } else if (right + ui::theme().spacingL > offset_ + viewport) {
+            target = right + ui::theme().spacingL - viewport;
+        }
+        scrollTo(target);
+    }
+
+    ui::Size measure(ui::Size available, ui::TextMetrics&) override {
+        return available;
+    }
+
+protected:
+    void layout(ui::TextMetrics& metrics) override {
+        ui::View* view = content();
+        if (view == nullptr) {
+            return;
+        }
+        const float innerHeight = std::max(0.0f, frame.height - padding.vertical());
+        const ui::Size size = ui::resolveSize(*view, {1.0e6f, innerHeight}, metrics);
+        contentWidth_ = size.width + view->margin.horizontal();
+        view->place({padding.left + view->margin.left, padding.top + view->margin.top, size.width, innerHeight},
+                    metrics);
+        offset_ = std::clamp(offset_, 0.0f, maxOffset());
+    }
+
+private:
+    float maxOffset() const {
+        return std::max(0.0f, contentWidth_ + padding.horizontal() - frame.width);
+    }
+
+    void scrollTo(float target) {
+        target = std::clamp(target, 0.0f, maxOffset());
+        if (ui::Animator* animator = ui::context().animator) {
+            animator->animate(&offset_, target, ui::theme().scrollMs, ui::Easing::EaseOutCubic, this);
+        } else {
+            offset_ = target;
+        }
+        markDirty();
+    }
+
+    float offset_ = 0;
+    float contentWidth_ = 0;
+};
+
+class RelatedVideosPanel : public ui::Stack {
+public:
+    RelatedVideosPanel(std::vector<youtube::Video> videos, std::function<void(int)> chosen,
+                       std::function<void()> closed)
+        : videos_(std::move(videos)), chosen_(std::move(chosen)), closed_(std::move(closed)) {
+        name = "related-videos";
+        width = ui::SizeSpec::fill();
+        height = ui::SizeSpec::fill();
+        horizontal = ui::CrossAlign::Center;
+        vertical = ui::CrossAlign::End;
+
+        auto* card = add<ui::Box>(ui::Axis::Column);
+        card->width = ui::SizeSpec::fill();
+        card->height = ui::SizeSpec::fixed(620);
+        card->background = ui::theme().surfaceRaised;
+        card->padding = ui::Insets::all(ui::theme().spacingXl);
+        card->padding.bottom = ui::theme().spacingL;
+        card->gap = ui::theme().spacingM;
+
+        // Two TV-style shelves: move left/right within a row and up/down between rows.
+        card->shiftY = 64;
+        card->opacity = 0;
+        if (ui::context().animator != nullptr) {
+            ui::context().animator->animate(&card->shiftY, 0, 260, ui::Easing::Smooth, card);
+            ui::context().animator->animate(&card->opacity, 1, 220, ui::Easing::EaseOutCubic, card);
+        } else {
+            card->shiftY = 0;
+            card->opacity = 1;
+        }
+
+        auto* heading = card->add<ui::Label>(ui::tr("player.related"), headingText());
+        heading->width = ui::SizeSpec::fill();
+
+        const std::size_t shelfCount = videos_.size() > 1 ? 2 : 1;
+        for (std::size_t shelf = 0; shelf < shelfCount; ++shelf) {
+            auto* scroll = card->add<RelatedHScroll>();
+            scroll->width = ui::SizeSpec::fill();
+            scroll->height = ui::SizeSpec::fixed(252);
+            scroll->clip = true;
+
+            auto list = std::make_unique<ui::Box>(ui::Axis::Row);
+            list->height = ui::SizeSpec::fill();
+            list->gap = ui::theme().spacingM;
+            ui::Box* shelfList = list.get();
+            scroll->setContent(std::move(list));
+
+            for (std::size_t i = shelf; i < videos_.size(); i += shelfCount) {
+                rows_.push_back(shelfList->add<RelatedVideoRow>(videos_[i], [this, i] {
+                    // The caller defers closing the modal until this controller event has returned.
+                    if (chosen_) {
+                        chosen_(static_cast<int>(i));
+                    }
+                }));
+            }
+        }
+
+        bind(platform::Action::Back, ui::tr("ui.back"), [this] {
+            if (ui::Application* app = ui::Application::current()) {
+                app->closeModal();
+            }
+            if (closed_) {
+                closed_();
+            }
+            return true;
+        });
+    }
+
+    void focusFirst() {
+        if (!rows_.empty()) {
+            if (ui::Application* app = ui::Application::current()) {
+                app->focus().focus(rows_.front());
+            }
+        }
+    }
+
+private:
+    std::vector<youtube::Video> videos_;
+    std::function<void(int)> chosen_;
+    std::function<void()> closed_;
+    std::vector<RelatedVideoRow*> rows_;
+};
+
+// Search from the player without replacing the active video: the results live in a side panel.
+class PlayerSearchPanel : public ui::Stack {
+public:
+    PlayerSearchPanel(ShellScreen& screen, AppSession& session)
+        : screen_(screen), session_(session) {
+        name = "player-search";
+        width = ui::SizeSpec::fill();
+        height = ui::SizeSpec::fill();
+        horizontal = ui::CrossAlign::End;
+        vertical = ui::CrossAlign::Start;
+        card_ = add<ui::Box>(ui::Axis::Column);
+        card_->width = ui::SizeSpec::fixed(kPanelWidth);
+        card_->height = ui::SizeSpec::fill();
+        card_->background = ui::theme().surfaceRaised;
+        card_->padding = ui::Insets::all(ui::theme().spacingXl);
+        card_->padding.bottom = 120;
+        card_->gap = ui::theme().spacingL;
+        card_->focusable = true;
+        card_->drawsOwnFocus = true;
+
+        auto* heading = card_->add<ui::Label>(ui::tr("shell.search.title"), headingText());
+        heading->width = ui::SizeSpec::fill();
+
+        auto* inputRow = card_->add<ui::Box>(ui::Axis::Row);
+        inputRow->width = ui::SizeSpec::fill();
+        inputRow->gap = ui::theme().spacingM;
+        inputRow->crossAlign = ui::CrossAlign::Center;
+        platform::TextInputRequest request;
+        request.title = ui::tr("shell.search.title");
+        request.maxLength = 200;
+        request.autoCapitalize = false;
+        field_ = inputRow->add<ui::TextField>(ui::tr("shell.search.field"), request,
+                                              [this](const std::string& term) { search(term); });
+        field_->width = ui::SizeSpec::fill();
+        inputRow->add<ui::Button>(ui::tr("shell.search.title"), [this] { search(field_->value()); });
+
+        status_ = card_->add<ui::Label>("", bodyText());
+        status_->width = ui::SizeSpec::fill();
+        status_->color = ui::theme().textSecondary;
+        resultsScroll_ = card_->add<ui::VScroll>();
+        resultsScroll_->policy = ui::VScroll::Policy::Nearest;
+        resultsScroll_->nearestMargin = ui::theme().spacingL;
+        resultsScroll_->width = ui::SizeSpec::fill();
+        resultsScroll_->height = ui::SizeSpec::fill();
+        resultsScroll_->clip = true;
+        auto results = std::make_unique<ui::Box>(ui::Axis::Column);
+        results->width = ui::SizeSpec::fill();
+        results->gap = ui::theme().spacingS;
+        results_ = results.get();
+        resultsScroll_->setContent(std::move(results));
+
+        bind(platform::Action::Back, ui::tr("ui.back"), [] {
+            if (ui::Application* app = ui::Application::current()) {
+                app->closeModal();
+            }
+            return true;
+        });
+    }
+
+    ~PlayerSearchPanel() override { *alive_ = false; }
+
+    // A modal does not inherit SearchScreen::setStart(), so explicitly focus the text field
+    // after the panel has been attached. This makes the PS4 keyboard usable immediately.
+    void focusInput() {
+        if (ui::Application* app = ui::Application::current()) {
+            app->focus().focus(field_);
+        }
+    }
+
+private:
+    void search(const std::string& typed) {
+        const std::string term(core::trimmed(typed));
+        if (term.empty()) {
+            status_->setText(ui::tr("shell.search.field"));
+            status_->visible = true;
+            return;
+        }
+        ++generation_;
+        results_->clearChildren();
+        status_->setText(ui::tr("ui.loading"));
+        status_->visible = true;
+        AppSession* shared = &session_;
+        const core::CancelToken cancel = screen_.cancelToken();
+        const unsigned generation = generation_;
+        std::weak_ptr<bool> alive = alive_;
+        screen_.run<core::Result<youtube::VideoPage>>(
+            [shared, term, cancel] {
+                return shared->youtube().search(term, cancel, youtube::searchParams(youtube::SearchFilters{}));
+            },
+            [this, alive, generation, term](core::Result<youtube::VideoPage> page) {
+                const auto flag = alive.lock();
+                if (!flag || !*flag || generation != generation_) {
+                    return;
+                }
+                if (!page.ok()) {
+                    status_->setText(errorText(page.error()));
+                    status_->visible = true;
+                    return;
+                }
+                if (page.value().items.empty()) {
+                    status_->setText(ui::tr("shell.search.none", {term}));
+                    status_->visible = true;
+                    return;
+                }
+                status_->setText("");
+                status_->visible = false;
+                const auto action = playAction(session_);
+                for (const youtube::Video& video : page.value().items) {
+                    if (video.id.empty()) {
+                        continue;
+                    }
+                    results_->add<ui::Button>(core::withoutEmoji(video.title), [action, video] {
+                        if (ui::Application* app = ui::Application::current()) {
+                            app->closeModal();
+                        }
+                        action(video);
+                    });
+                }
+                if (results_->children().empty()) {
+                    status_->setText(ui::tr("shell.search.none", {term}));
+                    status_->visible = true;
+                }
+                markDirty();
+            });
+    }
+
+    static constexpr float kPanelWidth = 900;
+    ShellScreen& screen_;
+    AppSession& session_;
+    ui::Box* card_ = nullptr;
+    ui::TextField* field_ = nullptr;
+    ui::Label* status_ = nullptr;
+    ui::VScroll* resultsScroll_ = nullptr;
+    ui::Box* results_ = nullptr;
+    unsigned generation_ = 0;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+};
+
 class PlayerScreen : public ShellScreen, public ui::VideoSource {
 public:
     PlayerScreen(AppSession& session, std::string videoId, Queue queue, std::size_t index, bool shorts)
@@ -324,6 +684,7 @@ public:
                     : fit == "stretch" ? platform::VideoFit::Stretch
                                        : platform::VideoFit::Fit;
         layer.scale = session_.settings().pictureSize / 100.0;
+        layer.compactTop = relatedPanelOpen_;
         return layer;
     }
 
@@ -501,6 +862,7 @@ private:
         likeIcon_ = icon(left, ui::Icon::Like, ui::tr("player.like"), [this] { rate(true); });
         dislikeIcon_ = icon(left, ui::Icon::Dislike, ui::tr("player.dislike"), [this] { rate(false); });
         chatIcon_ = icon(left, ui::Icon::LiveChat, ui::tr("player.live_chat"), [this] { openLiveChat(); });
+        left->add<ui::Button>(ui::tr("shell.search.title"), [this] { later([this] { openSearch(); }); });
         commentsIcon_ = icon(left, ui::Icon::Comments, ui::tr("player.comments"), [this] { openComments(); });
         saveIcon_ = icon(left, ui::Icon::Save, ui::tr("player.save"), [this] { save(); });
         subscribeIcon_ = icon(left, ui::Icon::Bell, ui::tr("channel.subscribe"), [this] { toggleSubscription(); });
@@ -806,6 +1168,16 @@ private:
     }
 
     // the comments panel on the right; the video keeps playing under it
+    void openSearch() {
+        ui::View* opener = focusedNow();
+        auto panel = std::make_unique<PlayerSearchPanel>(*this, session_);
+        PlayerSearchPanel* panelView = panel.get();
+        showModal(opener, std::move(panel));
+        // Focus after showModal attaches the panel; otherwise the first Confirm can go nowhere
+        // and the on-screen keyboard may never open on the console.
+        later([panelView] { panelView->focusInput(); });
+    }
+
     void openComments() {
         ui::Application* app = ui::Application::current();
         if (app == nullptr) {
@@ -912,6 +1284,40 @@ private:
         const youtube::Storyboard sheets = *board;
         preview_->setPictures(info, [sheets](int sheet) { return sheets.sheetUrl(sheet); });
         PF_LOG_INFO("player: storyboard of %dx%d pictures", board->width, board->height);
+    }
+
+    // The videos YouTube recommends for the video playing; keep this player underneath so Back returns to it.
+    void openRelatedVideos() {
+        std::vector<youtube::Video> videos;
+        for (const youtube::Video& video : relatedVideos_) {
+            if (video.id.empty() || video.playlist || video.isChannel || video.id == videoId_) {
+                continue;
+            }
+            videos.push_back(video);
+        }
+        if (videos.empty()) {
+            toast(ui::tr("player.related.empty"));
+            return;
+        }
+        auto choices = std::make_shared<std::vector<youtube::Video>>(std::move(videos));
+        ui::View* opener = focusedNow();
+        relatedPanelOpen_ = true;
+        auto panel = std::make_unique<RelatedVideosPanel>(*choices, [this, choices](int index) {
+            if (index < 0 || static_cast<std::size_t>(index) >= choices->size()) {
+                return;
+            }
+            // Close the modal and push the next player after the current input dispatch has finished.
+            later([this, choices, index] {
+                if (ui::Application* app = ui::Application::current()) {
+                    app->closeModal();
+                }
+                relatedPanelOpen_ = false;
+                openVideo(session_, (*choices)[static_cast<std::size_t>(index)].id);
+            });
+        }, [this] { relatedPanelOpen_ = false; });
+        RelatedVideosPanel* panelView = panel.get();
+        showModal(opener, std::move(panel));
+        panelView->focusFirst();
     }
 
     // the queued videos, in order, with a way to empty the queue
@@ -1091,9 +1497,18 @@ private:
             chapters_.empty() ? seekSeconds(60) : seekChapter(1);
             return true;
         });
-        // ↑ / ↓ put the focus on the row; Shorts keep them for the previous / next Short (the row on △ / OPTIONS)
+        // ↑ reveals the player controls; ↓ opens YouTube-style recommendations. Shorts keep ↑ / ↓ for navigation.
         bind(platform::Action::Up, "", [this] { return upOrDown(-1); });
-        bind(platform::Action::Down, "", [this] { return upOrDown(1); });
+        bind(platform::Action::Down, "", [this] {
+            if (shorts_) {
+                return upOrDown(1);
+            }
+            if (!rowFocused()) {
+                openRelatedVideos();
+                return true;
+            }
+            return upOrDown(1);
+        });
         // △ and the OPTIONS button: the row, and back to the video
         const auto toggleRow = [this] {
             rowFocused() ? leaveRow() : focusRow();
@@ -1362,6 +1777,7 @@ private:
         liveChat_ = next.liveChat;
         channelName_ = core::withoutEmoji(next.owner.name);
         channelAvatar_ = next.owner.avatar;
+        relatedVideos_ = next.related;
         refreshRow();
         if (!nextVideo_) {  // (else the playlist's next video)
             if (const youtube::Video* video =
@@ -1701,6 +2117,8 @@ private:
     std::vector<youtube::Segment> segments_;
     std::vector<bool> skipped_;
     std::optional<youtube::Video> nextVideo_;
+    std::vector<youtube::Video> relatedVideos_;
+    bool relatedPanelOpen_ = false;
     std::string nextShownId_;  // the video the "À suivre" card shows
     Queue queue_;                // the playlist played, when there is one
     std::size_t queueNext_ = 0;  // where nextVideo_ is in it (0: not from it)
