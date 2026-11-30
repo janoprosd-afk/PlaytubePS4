@@ -367,7 +367,7 @@ public:
             }));
         }
 
-        bind(platform::Action::Back, ui::tr("ui.back"), [] {
+        bind(platform::Action::Back, ui::tr("ui.back"), [this] {
             if (ui::Application* app = ui::Application::current()) {
                 app->closeModal();
             }
