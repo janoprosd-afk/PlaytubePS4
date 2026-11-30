@@ -502,7 +502,7 @@ private:
         dislikeIcon_ = icon(left, ui::Icon::Dislike, ui::tr("player.dislike"), [this] { rate(false); });
         chatIcon_ = icon(left, ui::Icon::LiveChat, ui::tr("player.live_chat"), [this] { openLiveChat(); });
         commentsIcon_ = icon(left, ui::Icon::Comments, ui::tr("player.comments"), [this] { openComments(); });
-        relatedIcon_ = icon(left, ui::Icon::Queue, "Related videos", [this] { openRelatedVideos(); });
+        relatedIcon_ = icon(left, ui::Icon::Queue, ui::tr("player.related"), [this] { openRelatedVideos(); });
         saveIcon_ = icon(left, ui::Icon::Save, ui::tr("player.save"), [this] { save(); });
         subscribeIcon_ = icon(left, ui::Icon::Bell, ui::tr("channel.subscribe"), [this] { toggleSubscription(); });
         queueIcon_ = icon(left, ui::Icon::Queue, "", [this] { showQueue(); });
@@ -928,12 +928,12 @@ private:
             names.push_back(core::withoutEmoji(video.title));
         }
         if (videos.empty()) {
-            toast("No related videos available");
+            toast(ui::tr("player.related.empty"));
             return;
         }
         auto choices = std::make_shared<std::vector<youtube::Video>>(std::move(videos));
         ui::View* opener = focusedNow();
-        showModal(opener, ui::makeChoiceDialog("Related videos", names, 0, [this, choices](int index) {
+        showModal(opener, ui::makeChoiceDialog(ui::tr("player.related"), names, 0, [this, choices](int index) {
             if (index >= 0 && static_cast<std::size_t>(index) < choices->size()) {
                 openVideo(session_, (*choices)[static_cast<std::size_t>(index)].id);
             }
