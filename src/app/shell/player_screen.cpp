@@ -627,7 +627,6 @@ private:
         dislikeIcon_ = icon(left, ui::Icon::Dislike, ui::tr("player.dislike"), [this] { rate(false); });
         chatIcon_ = icon(left, ui::Icon::LiveChat, ui::tr("player.live_chat"), [this] { openLiveChat(); });
         commentsIcon_ = icon(left, ui::Icon::Comments, ui::tr("player.comments"), [this] { openComments(); });
-        relatedIcon_ = icon(left, ui::Icon::Queue, ui::tr("player.related"), [this] { openRelatedVideos(); });
         saveIcon_ = icon(left, ui::Icon::Save, ui::tr("player.save"), [this] { save(); });
         subscribeIcon_ = icon(left, ui::Icon::Bell, ui::tr("channel.subscribe"), [this] { toggleSubscription(); });
         queueIcon_ = icon(left, ui::Icon::Queue, "", [this] { showQueue(); });
@@ -646,7 +645,6 @@ private:
         likeIcon_->visible = signedIn;
         dislikeIcon_->visible = signedIn;
         chatIcon_->visible = streams_.live && !liveChat_.empty();
-        relatedIcon_->visible = !relatedVideos_.empty();
         saveIcon_->visible = signedIn;
         subscribeIcon_->visible = signedIn && channel;
         const std::size_t queued = session_.watchQueue().size();
@@ -1250,9 +1248,18 @@ private:
             chapters_.empty() ? seekSeconds(60) : seekChapter(1);
             return true;
         });
-        // ↑ / ↓ put the focus on the row; Shorts keep them for the previous / next Short (the row on △ / OPTIONS)
+        // ↑ reveals the player controls; ↓ opens YouTube-style recommendations. Shorts keep ↑ / ↓ for navigation.
         bind(platform::Action::Up, "", [this] { return upOrDown(-1); });
-        bind(platform::Action::Down, "", [this] { return upOrDown(1); });
+        bind(platform::Action::Down, "", [this] {
+            if (shorts_) {
+                return upOrDown(1);
+            }
+            if (!rowFocused()) {
+                openRelatedVideos();
+                return true;
+            }
+            return upOrDown(1);
+        });
         // △ and the OPTIONS button: the row, and back to the video
         const auto toggleRow = [this] {
             rowFocused() ? leaveRow() : focusRow();
@@ -1881,7 +1888,6 @@ private:
     ui::IconButton* dislikeIcon_ = nullptr;
     ui::IconButton* chatIcon_ = nullptr;
     ui::IconButton* commentsIcon_ = nullptr;
-    ui::IconButton* relatedIcon_ = nullptr;
     ui::IconButton* saveIcon_ = nullptr;
     ui::IconButton* subscribeIcon_ = nullptr;
     ui::IconButton* queueIcon_ = nullptr;
