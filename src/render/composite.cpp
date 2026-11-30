@@ -15,18 +15,19 @@ Box letterbox(int videoWidth, int videoHeight, int screenWidth, int screenHeight
     box.width = static_cast<float>(videoWidth * scale);
     box.height = static_cast<float>(videoHeight * scale);
     box.x = (static_cast<float>(screenWidth) - box.width) / 2;
-    box.y = (static_cast<float>(screenHeight) - box.height) / 2;
+    box.y = compactTop ? (static_cast<float>(screenHeight) * 0.60f - box.height) / 2.0f
+                       : (static_cast<float>(screenHeight) - box.height) / 2;
     return box;
 }
 
 Box videoBox(int videoWidth, int videoHeight, int screenWidth, int screenHeight, platform::VideoFit fit,
-             double scale) {
+             double scale, bool compactTop) {
     if (videoWidth <= 0 || videoHeight <= 0 || screenWidth <= 0 || screenHeight <= 0) {
         return {};
     }
     scale = std::clamp(scale, 0.5, 1.0);
     const double areaWidth = screenWidth * scale;
-    const double areaHeight = screenHeight * scale;
+    const double areaHeight = screenHeight * scale * (compactTop ? 0.60 : 1.0);
     double width = areaWidth;
     double height = areaHeight;
     if (fit != platform::VideoFit::Stretch) {
@@ -47,7 +48,7 @@ Box videoBox(int videoWidth, int videoHeight, int screenWidth, int screenHeight,
 void compositeForTest(std::vector<std::uint8_t>& out, int width, int height, const platform::VideoLayer& video,
                       const std::vector<std::uint8_t>& ui) {
     out.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4, 0);
-    const Box box = videoBox(video.width, video.height, width, height, video.fit, video.scale);
+    const Box box = videoBox(video.width, video.height, width, height, video.fit, video.scale, video.compactTop);
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             std::uint8_t* d = &out[(static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
